@@ -572,3 +572,23 @@ gets one must not read it as the person it works for:
 - `personOf(p)` is the person whose standing bounds the agent, for asking org-service; it is not an identity to act as.
 
 No code change in 2.4.0 for this: `principalOf`, `isSession` and `credentialKey` already behave this way.
+
+## A service token for one receiver (2.5.0, auth-service 2.9.0)
+
+```ts
+const vaultToken = serviceToken({
+  auth_url, client_id: 'mail-imap-worker', client_secret,
+  audience: 'integrations-vault',
+})
+```
+
+The token's `aud` is that name instead of the realm's and it lives five minutes
+at most; the source renews it a minute before. The client must be on the
+realm's list (`AUTH_SERVICE_AUDIENCES`), else `ServiceTokenError` (403
+`audience_not_allowed`, 400 `unknown_audience`). Keep one source per audience,
+beside the one for realm calls. An auth-service before 2.9.0 ignores the field;
+the source then throws rather than hand out a realm token. The receiver
+requires it: `verifier({ jwks_uri, issuer, audience: 'integrations-vault' })`.
+
+Also in 2.5.0: `mint` reads the clock once, so `exp - iat` is exactly
+`expires_in_seconds`.

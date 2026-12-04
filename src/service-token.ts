@@ -23,6 +23,13 @@
  * The secret is the service's, issued by the realm through
  * `AUTH_SERVICE_CLIENTS`. A token minted from it says `sub: <client id>,
  * type: service` and nothing else: it cannot name a user.
+ *
+ * **For one receiver** (auth-service 2.9.0): with `audience` the token's `aud`
+ * is that name instead of the realm's, it lives five minutes at most, and the
+ * client must be on the realm's list for it (`AUTH_SERVICE_AUDIENCES`). Keep
+ * one source per audience; the realm services refuse such a token.
+ *
+ *   const vaultToken = serviceToken({ auth_url, client_id, client_secret, audience: 'integrations-vault' })
  */
 
 export interface ServiceTokenOptions {
@@ -30,8 +37,13 @@ export interface ServiceTokenOptions {
   auth_url?: string
   client_id?: string
   client_secret?: string
-  /** Lifetime to ask for, in seconds. auth-service caps it (3600). */
+  /** Lifetime to ask for, in seconds. auth-service caps it (3600; 300 with `audience`). */
   expires_in?: number
+  /**
+   * Ask for a token for this audience only, not the realm's. Needs
+   * auth-service 2.9.0: an answer that does not confirm the audience is an error.
+   */
+  audience?: string
   /** Renew this many seconds before expiry. Default 60. */
   renew_before?: number
   /** @deprecated Read `auth_url`. Accepted until the last service has moved. */
@@ -66,6 +78,9 @@ export function serviceToken(opts: ServiceTokenOptions): ServiceTokenSource {
   const clientSecret = opts.client_secret ?? opts.clientSecret
   const expiresIn = opts.expires_in ?? opts.expiresIn
   if (!authUrl || !clientId || !clientSecret) throw new Error('serviceToken needs auth_url, client_id and client_secret')
+  const audience = opts.audience
+  // An empty name (an unset variable) must not quietly become a realm token.
+  if (audience === '') throw new Error('serviceToken: audience must not be empty')
   const renewBeforeMs = (opts.renew_before ?? opts.renewBefore ?? 60) * 1000
   const url = `${authUrl.replace(/\/+$/, '')}/service-token`
 
@@ -80,6 +95,7 @@ export function serviceToken(opts: ServiceTokenOptions): ServiceTokenSource {
         client_id: clientId,
         client_secret: clientSecret,
         ...(expiresIn ? { expires_in: expiresIn } : {}),
+        ...(audience ? { audience } : {}),
       }),
     })
     if (!res.ok) {
@@ -87,7 +103,12 @@ export function serviceToken(opts: ServiceTokenOptions): ServiceTokenSource {
       const body = (await res.json().catch(() => ({}))) as { error?: string }
       throw new ServiceTokenError(res.status, `service token for ${clientId}: ${body.error ?? res.statusText}`)
     }
-    const { token, expires_in } = (await res.json()) as { token: string; expires_in: number }
+    const { token, expires_in, audience: given } = (await res.json()) as { token: string; expires_in: number; audience?: string }
+    // An auth-service older than 2.9.0 ignores `audience` and answers with a
+    // realm token: never hand that to the one receiver it was not meant for.
+    if (audience && given !== audience) {
+      throw new ServiceTokenError(res.status, `service token for ${clientId}: auth-service did not confirm audience ${audience} (2.9.0 or later is needed)`)
+    }
     current = { token, renewAt: now() + Math.max(0, expires_in * 1000 - renewBeforeMs) }
     return token
   }

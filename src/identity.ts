@@ -144,16 +144,20 @@ export async function mint(
   const { sub, type, ...rest } = claims
   const seconds = opts.expires_in_seconds ?? opts.expiresInSeconds
   if (seconds === undefined) throw new Error('mint needs expires_in_seconds')
+  // One reading of the clock for both: read twice, a second can turn over in
+  // between, and `exp - iat` is then longer than asked (a verifier that caps
+  // the lifetime refuses such a token).
+  const now = Math.floor(Date.now() / 1000)
   return new SignJWT({ type, ...rest })
     .setProtectedHeader({ alg: IDENTITY_ALG, kid: key.kid })
     .setSubject(sub)
     .setIssuer(opts.issuer)
     .setAudience(opts.audience)
-    .setIssuedAt()
+    .setIssuedAt(now)
     // A unique id per token is what makes a future revocation list possible;
     // without it a leaked token cannot be named, only waited out.
     .setJti(crypto.randomUUID())
-    .setExpirationTime(`${seconds}s`)
+    .setExpirationTime(now + seconds)
     .sign(key.privateKey)
 }
 
