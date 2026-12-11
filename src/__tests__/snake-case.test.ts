@@ -6,16 +6,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Hono } from 'hono'
 import { generateKeyPair, exportPKCS8 } from 'jose'
 import { jwks, loadSigningKey, mint, verifier } from '../identity.js'
-import { signHs256Jwt } from '../jwt.js'
+import { JWKS_URI, sign } from './es256.js'
 import { auditOf, requireAuth, resetAuthExchange, resetAuthVerifier } from '../hono.js'
 import { serviceToken } from '../service-token.js'
 
-const SECRET = 'test-secret-32-chars-long-enough!'
 const saved = { ...process.env }
 
 beforeEach(() => {
-  process.env = { ...saved, JWT_SECRET: SECRET }
-  delete process.env['AUTH_JWKS_URI']
+  process.env = { ...saved, AUTH_JWKS_URI: JWKS_URI }
+  delete process.env['JWT_SECRET']
   resetAuthVerifier(); resetAuthExchange()
 })
 afterEach(() => { process.env = { ...saved }; resetAuthVerifier(); resetAuthExchange(); vi.restoreAllMocks() })
@@ -40,7 +39,7 @@ const get = async (token: string, headers: Record<string, string> = {}) => {
 
 describe('ServiceAuthUser', () => {
   it('a person: snake_case fields, the deprecated spellings carry the same values', async () => {
-    const token = signHs256Jwt({ sub: 'u1', type: 'human', org_id: 'o1', role: 'admin', email: 'a@b.c' }, SECRET, 60)
+    const token = (await sign({ sub: 'u1', type: 'human', org_id: 'o1', role: 'admin', email: 'a@b.c' }, 60))
     const { status, body } = await get(token)
     expect(status).toBe(200)
     const { principal, ...rest } = body.auth
@@ -56,7 +55,7 @@ describe('ServiceAuthUser', () => {
     ['assistant', { sub: 'agt', type: 'assistant', kind: 'agent', via: 'token', actor: 'agent:dev@ada', on_behalf_of: 'user:u1', credential_id: 'c1', access: ['read'] }, 'assistant'],
     ['machine', { sub: 'mac', type: 'assistant', kind: 'machine', via: 'key', actor: 'machine:ci@o1', org_id: 'o1', role: 'member', credential_id: 'c2' }, 'machine'],
   ])('%s: token_type and tokenType agree', async (_n, claims, expected) => {
-    const { body } = await get(signHs256Jwt(claims as never, SECRET, 60))
+    const { body } = await get((await sign(claims as never, 60)))
     expect(body.auth.token_type).toBe(expected)
     expect(body.auth.tokenType).toBe(expected)
     expect(body.auth.user_id).toBe(claims.sub)
@@ -64,26 +63,26 @@ describe('ServiceAuthUser', () => {
   })
 
   it('absent optional fields stay absent under both spellings', async () => {
-    const { body } = await get(signHs256Jwt({ sub: 'u1', type: 'human' }, SECRET, 60))
+    const { body } = await get((await sign({ sub: 'u1', type: 'human' }, 60)))
     for (const k of ['org_id', 'orgId', 'role', 'email']) expect(body.auth).not.toHaveProperty(k)
   })
 })
 
 describe('context keys', () => {
   it('request_id and realm_token are set, with requestId and realmToken beside them', async () => {
-    const token = signHs256Jwt({ sub: 'u1', type: 'human' }, SECRET, 60)
+    const token = (await sign({ sub: 'u1', type: 'human' }, 60))
     const { body } = await get(token, { 'X-Request-Id': 'req-abcdefgh-1' })
     expect(body.keys).toEqual({ request_id: 'req-abcdefgh-1', requestId: 'req-abcdefgh-1', realm_token: token, realmToken: token })
   })
 
   it('a minted request id is the same under both keys', async () => {
-    const { body } = await get(signHs256Jwt({ sub: 'u1', type: 'human' }, SECRET, 60))
+    const { body } = await get((await sign({ sub: 'u1', type: 'human' }, 60)))
     expect(body.keys.request_id).toMatch(/^[0-9a-f-]{36}$/)
     expect(body.keys.requestId).toBe(body.keys.request_id)
   })
 
   it('auditOf carries the request id from request_id', async () => {
-    const { body } = await get(signHs256Jwt({ sub: 'u1', type: 'human' }, SECRET, 60), { 'X-Request-Id': 'req-abcdefgh-2' })
+    const { body } = await get((await sign({ sub: 'u1', type: 'human' }, 60)), { 'X-Request-Id': 'req-abcdefgh-2' })
     expect(body.audit.correlationId).toBe('req-abcdefgh-2')
     expect(body.audit.metadata.audit.request_id).toBe('req-abcdefgh-2')
   })
@@ -93,7 +92,7 @@ describe('context keys', () => {
     a.use('*', requireAuth)
     a.use('*', requireAuth)
     a.get('/x', (c) => c.json({ id: c.get('request_id') }))
-    const res = await a.fetch(new Request('http://x/x', { headers: { Authorization: `Bearer ${signHs256Jwt({ sub: 'u', type: 'human' }, SECRET, 60)}`, 'X-Request-Id': 'req-abcdefgh-3' } }))
+    const res = await a.fetch(new Request('http://x/x', { headers: { Authorization: `Bearer ${(await sign({ sub: 'u', type: 'human' }, 60))}`, 'X-Request-Id': 'req-abcdefgh-3' } }))
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({ id: 'req-abcdefgh-3' })
   })
@@ -115,9 +114,9 @@ describe('option objects', () => {
     }
     await expect(mint(key, { sub: 's', type: 'human' }, { issuer: 'i', audience: 'a' })).rejects.toThrow(/expires_in_seconds/)
 
-    const legacy = signHs256Jwt({ sub: 'u', type: 'human' }, SECRET, 60)
-    expect((await verifier({ legacy_hs256_secret: SECRET })(legacy))?.sub).toBe('u')
-    expect((await verifier({ legacyHs256Secret: SECRET })(legacy))?.sub).toBe('u')
+    // Both spellings of the 2.x shared-secret option are refused by name in 3.0, not ignored.
+    expect(() => verifier({ legacy_hs256_secret: 'x' } as never)).toThrow(/removed in @baseworks\/auth 3\.0\.0/)
+    expect(() => verifier({ legacyHs256Secret: 'x' } as never)).toThrow(/removed in @baseworks\/auth 3\.0\.0/)
     expect(() => verifier({})).toThrow(/jwks_uri/)
   })
 

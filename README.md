@@ -11,8 +11,12 @@ every service in it and by no other.
 npm i @baseworks/auth
 ```
 
-**2.x goes with auth-service 2.x.** The package's major follows the service's,
-so which pair belongs together is never a question. 2.0.0 itself changes no
+**3.0 goes with auth-service 2.10 or later** (workspace ADR 0013 step 2): its
+own interface changed (the shared HS256 secret is gone, see
+[CHANGELOG](./CHANGELOG.md)), the service's HTTP interface did not, so here the
+majors part. A service signing in with a key pair (`SERVICE_PRIVATE_KEY`) needs
+auth-service 2.10; with a client secret, 2.9 is enough. Until 3.0 the rule was:
+**2.x goes with auth-service 2.x.** 2.0.0 itself changes no
 behaviour and no export: what moved is the service (pages at its root, the API
 under `/api`; published at `/auth` and `/v1/auth`), and the addresses this
 package is handed follow from that:
@@ -54,16 +58,14 @@ Configured entirely from the environment, so the code above never changes:
 | `AUTH_JWKS_URI` | `https://auth.example.com/.well-known/jwks.json` |
 | `AUTH_ISSUER` | Expected `iss`. Unset means "do not check" |
 | `AUTH_AUDIENCE` | Expected `aud`. Unset means "do not check" |
-| `JWT_SECRET` | Legacy HS256 secret, accepted alongside ES256 while set |
 
-Set both `AUTH_JWKS_URI` and `JWT_SECRET` during a migration and both kinds of
-token are accepted. With only `JWT_SECRET`, behaviour is exactly what it was
-before JWKS existed — so a service can be upgraded before the realm has keys.
+ES256 only. `JWT_SECRET` is not read since 3.0.0 (ADR 0013 D7): a service with
+only that set answers 500 and logs that `AUTH_JWKS_URI` is missing.
 
 **Set `AUTH_ISSUER` and `AUTH_AUDIENCE` in production.** Without them, a token
 from any realm whose key set you happen to fetch will verify.
 
-A service with neither a JWKS URI nor a secret answers **500, not 401**: a
+A service with no JWKS URI answers **500, not 401**: a
 misconfigured service must not look like a rejected caller, or whoever is paged
 goes looking at the user's credentials.
 
@@ -73,7 +75,7 @@ Not using Hono? Build the verifier directly:
 import { verifier } from '@baseworks/auth/identity'
 
 const verify = verifier({
-  jwksUri:  process.env.AUTH_JWKS_URI,
+  jwks_uri: process.env.AUTH_JWKS_URI,
   issuer:   process.env.AUTH_ISSUER,
   audience: process.env.AUTH_AUDIENCE,
 })
@@ -195,25 +197,52 @@ a ten-minute handle, which produced exactly that bug.
 
 ---
 
-## Migrating off a shared HMAC secret
+## A service's own token
+
+A service that calls another as itself, with no person present, gets a token
+from auth-service. It holds one credential and asks for a token per receiver:
+
+```ts
+import { serviceTokens } from '@baseworks/auth/service-token'
+
+const tokens = serviceTokens({
+  auth_url: env.AUTH_URL,                            // auth-service's API
+  client_id: env.BILLING_SERVICE_CLIENT_ID ?? 'billing',
+  client_secret: env.BILLING_SERVICE_CLIENT_SECRET,  // method A; not sent when a key is set
+})
+await tokens()                       // a realm token, for org, iam, …
+const foldbase = tokens.for('foldbase')   // () => Promise<string>: hand it to @baseworks/foldbase
+```
+
+How the service proves who it is follows from its environment (ADR 0013 D4):
+
+| The service has | Method | What is sent |
+|---|---|---|
+| `SERVICE_PRIVATE_KEY` (and `AUTH_ISSUER`) | B, key pair (default for new realms) | a signed assertion: ES256, `iss` = `sub` = the client id, `aud` = `AUTH_ISSUER`, 60 s, a fresh `jti`. The secret, if given, is not sent |
+| a `client_secret` | A, client secret | the secret, as before |
+
+`SERVICE_PRIVATE_KEY` is the same name in every service (each runs in its own
+process): the EC P-256 private key, PKCS#8 PEM or base64 of it, from
+auth-service's `keygen service <client id>`, whose public half goes into auth's
+`AUTH_SERVICE_KEYS`. The client id stays in the service's own variable as today.
+Options override the environment: `private_key`, `assertion_audience`, `env`.
+
+Each audience has its own token, cached and renewed a minute (`renew_before`)
+before it ends; callers waiting for one share one request. `serviceToken(opts)`
+is the same with one audience (`opts.audience`) and returns `() => Promise<string>`;
+`foldbaseTokenSource(opts)` is `serviceTokens(opts).for('foldbase')`. auth must
+list the client for that audience (`AUTH_SERVICE_AUDIENCES=foldbase=…`).
+
+## The shared HMAC secret is gone (3.0.0)
 
 A shared secret does not merely let a service *check* tokens, it lets that
 service **issue** them — including a token claiming to be another user. Not
 hypothetical: a product API in this plane was minting
 `{ sub: <another user>, type: 'user' }` to act on that user's behalf.
 
-Each step is safe on its own; the power actually goes away at step 5.
-
-1. Deploy auth-service **without** a signing key. It keeps issuing HS256.
-2. Upgrade verifiers to this version and give them `AUTH_JWKS_URI`. Both
-   algorithms are accepted now.
-3. Give auth-service `AUTH_SIGNING_KEY`. New tokens are ES256; existing ones keep
-   verifying until they expire.
-4. Move anything that was *minting* onto `POST /service-token` (a service acting
-   as itself) or `POST /exchange` (a narrowed copy of the caller's own token).
-   There is deliberately no replacement for minting as an arbitrary user — grant
-   the service the permission instead.
-5. Remove `JWT_SECRET` everywhere.
+3.0.0 removes every path that read it: `signHs256Jwt`, `verifyHs256Jwt`, the
+`legacy_hs256_secret` verifier option and `requireAuth`'s `JWT_SECRET`. What to
+change is in the [CHANGELOG](./CHANGELOG.md#300).
 
 ---
 
@@ -225,7 +254,9 @@ Each step is safe on its own; the power actually goes away at step 5.
 | `@baseworks/auth/hono` | Node + Hono | `requireAuth` middleware |
 | `@baseworks/auth/cli` | Node CLI | `login` / `logout` / `auth status` commands |
 | `@baseworks/auth/cli-auth` | Node CLI | The device flow, without the commands |
-| `@baseworks/auth/jwt` | Node | HS256 sign/verify, `parseJwtPayload`. Legacy |
+| `@baseworks/auth/jwt` | Any | `parseJwtPayload` (unverified, for display). HS256 was removed in 3.0 |
+| `@baseworks/auth/service-token` | Node | `serviceTokens`, `serviceToken`, `foldbaseTokenSource`: a service's own tokens |
+| `@baseworks/auth/principal` | Any | Who is acting: `principalOf`, `isSession`, audit envelope |
 | `@baseworks/auth/oidc` | Any | OIDC token verification via JWKS |
 | `@baseworks/auth/oidc-human` | Any | OIDC → user resolver factory |
 | `@baseworks/auth/pkce` | Any | PKCE generation, OIDC auth URL builder |
@@ -244,9 +275,8 @@ job — an app sends the browser to auth-service's sign-in page, `/auth/login`
 
 - **No revocation.** A token is valid until it expires. Every token carries a
   `jti`, so a deny list can be added without a format change — but none exists.
-- **`@baseworks/auth/jwt` still exports `signHs256Jwt`.** That is the shared
-  secret era. Reach for `identity`; this stays only until the last consumer has
-  migrated.
+- **A signed assertion is single use per auth-service process**, not across
+  instances (auth-service README, "A key pair instead of a secret").
 
 ## Development
 
@@ -262,15 +292,16 @@ pnpm typecheck
 
 
 ### `jwt.ts` → `@baseworks/auth/jwt`
-**Runtime:** Node.js — uses `node:crypto`
+**Runtime:** any
 
-HS256 sign and verify, plus `parseJwtPayload`. **Legacy** — the shared-secret era. New code uses `@baseworks/auth/identity`; this remains until the last consumer migrates.
+`parseJwtPayload(token)`: the payload, **unverified** — for showing who a stored
+token says it is, never for trusting it. `signHs256Jwt` and `verifyHs256Jwt` were
+removed in 3.0.0; verify with `@baseworks/auth/identity`.
 
 ```ts
-import { verifyHs256Jwt } from '@baseworks/auth/jwt'
+import { parseJwtPayload } from '@baseworks/auth/jwt'
 
-const claims = verifyHs256Jwt(token, process.env.JWT_SECRET)
-// null → invalid signature or expired
+const claims = parseJwtPayload(token) // null when it is not a JWT
 ```
 
 ---
@@ -278,7 +309,7 @@ const claims = verifyHs256Jwt(token, process.env.JWT_SECRET)
 ### `hono.ts` → `@baseworks/auth/hono`
 **Runtime:** Node.js + Hono — peer dep: `hono`
 
-Hono middleware. Reads `Authorization: Bearer <token>`, verifies against the realm JWKS (and the legacy secret while one is set), sets `c.var.auth` (typed as `ServiceAuthUser`).
+Hono middleware. Reads `Authorization: Bearer <token>`, verifies against the realm JWKS (`AUTH_JWKS_URI`, ES256 only), sets `c.var.auth` (typed as `ServiceAuthUser`).
 
 ```ts
 import { requireAuth } from '@baseworks/auth/hono'
@@ -396,8 +427,8 @@ Mint a realm token / publish a JWKS (auth-service only)
 Verify without Hono
   └─ @baseworks/auth/identity     →  verifier
 
-Raw HS256 JWT verify (legacy)
-  └─ @baseworks/auth/jwt          →  verifyHs256Jwt
+A service's own token, per audience (foldbase too)
+  └─ @baseworks/auth/service-token →  serviceTokens / serviceToken / foldbaseTokenSource
 
 User OIDC token verification (Workers/Node)
   └─ @baseworks/auth/oidc         →  verifyOidcToken
@@ -521,7 +552,7 @@ Data field names are snake_case in code as well as on the wire (workspace ADR
 | `c.get('request_id')` | `c.get('requestId')` |
 | `c.get('realm_token')` | `c.get('realmToken')` |
 | `mint(…, { expires_in_seconds })` | `expiresInSeconds` |
-| `verifier({ jwks_uri, legacy_hs256_secret })` | `jwksUri`, `legacyHs256Secret` |
+| `verifier({ jwks_uri })` | `jwksUri` (`legacy_hs256_secret` / `legacyHs256Secret` were removed in 3.0.0 and now throw) |
 | `serviceToken({ auth_url, client_id, client_secret, expires_in, renew_before })` | `authUrl`, `clientId`, `clientSecret`, `expiresIn`, `renewBefore` |
 
 The deprecated names are accepted and set so that a service that has not moved
@@ -592,3 +623,7 @@ requires it: `verifier({ jwks_uri, issuer, audience: 'integrations-vault' })`.
 
 Also in 2.5.0: `mint` reads the clock once, so `exp - iat` is exactly
 `expires_in_seconds`.
+
+## Key pairs, a token per audience, and no shared secret (3.0.0, auth-service 2.10)
+
+See [A service's own token](#a-services-own-token) and the [CHANGELOG](./CHANGELOG.md#300).

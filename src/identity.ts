@@ -17,7 +17,8 @@
  * deliberately absent — membership changes while a token lives, so a token that
  * carries a role goes stale and lies. Consumers ask the org service instead.
  *
- * HS256 stays available during migration; see `verifier()` below.
+ * ES256 only. The HS256 path for a shared secret (`legacy_hs256_secret`) was
+ * removed in 3.0.0 (workspace ADR 0013 D7).
  */
 
 import {
@@ -172,16 +173,6 @@ export interface VerifierOptions {
   jwks?: JSONWebKeySet
   issuer?: string
   audience?: string
-  /**
-   * Accept HS256 tokens signed with this shared secret, in addition to ES256.
-   *
-   * Migration only. While it is set, any holder of the secret can still mint
-   * tokens for this realm — including tokens impersonating a user — so it must
-   * be removed once every issuer has moved to ES256.
-   */
-  legacy_hs256_secret?: string
-  /** @deprecated Read `legacy_hs256_secret`. Accepted until the last service has moved. */
-  legacyHs256Secret?: string
 }
 
 export interface Verifier {
@@ -197,20 +188,15 @@ export interface Verifier {
  */
 export function verifier(opts: VerifierOptions & { onError?: (err: unknown) => void }): Verifier {
   const jwksUri = opts.jwks_uri ?? opts.jwksUri
-  const legacySecret = opts.legacy_hs256_secret ?? opts.legacyHs256Secret
-  if (!jwksUri && !opts.jwks && !legacySecret) {
-    throw new Error('verifier needs jwks_uri, jwks, or legacy_hs256_secret')
+  // 2.x accepted a shared HS256 secret here; say so rather than build a verifier that refuses everything.
+  if ('legacy_hs256_secret' in opts || 'legacyHs256Secret' in opts) {
+    throw new Error('verifier: legacy_hs256_secret was removed in @baseworks/auth 3.0.0 (ADR 0013); verify through jwks_uri')
+  }
+  if (!jwksUri && !opts.jwks) {
+    throw new Error('verifier needs jwks_uri or jwks')
   }
 
-  const keys = opts.jwks
-    ? createLocalJWKSet(opts.jwks)
-    : jwksUri
-      ? createRemoteJWKSet(new URL(jwksUri))
-      : undefined
-
-  const legacy = legacySecret
-    ? new TextEncoder().encode(legacySecret)
-    : undefined
+  const keys = opts.jwks ? createLocalJWKSet(opts.jwks) : createRemoteJWKSet(new URL(jwksUri!))
 
   // A token with no expiry is a token forever; one with no subject or type
   // says nothing about who is calling. All three are minted every time, so
@@ -222,28 +208,11 @@ export function verifier(opts: VerifierOptions & { onError?: (err: unknown) => v
   }
 
   return async (token: string): Promise<IdentityClaims | null> => {
-    if (keys) {
-      try {
-        const { payload } = await jwtVerify(token, keys, {
-          ...expectations,
-          algorithms: [IDENTITY_ALG],
-        })
-        return payload as unknown as IdentityClaims
-      } catch (err) {
-        // Fall through to the legacy secret when one is configured: during
-        // migration both kinds of token are in circulation at once.
-        if (!legacy) {
-          opts.onError?.(err)
-          return null
-        }
-      }
-    }
-
-    if (!legacy) return null
     try {
-      // Legacy tokens predate iss/aud, so those are not required of them —
-      // but exp, sub and type are, for the same reason as above.
-      const { payload } = await jwtVerify(token, legacy, { algorithms: ['HS256'], requiredClaims: ['exp', 'sub', 'type'] })
+      const { payload } = await jwtVerify(token, keys, {
+        ...expectations,
+        algorithms: [IDENTITY_ALG],
+      })
       return payload as unknown as IdentityClaims
     } catch (err) {
       opts.onError?.(err)

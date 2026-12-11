@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { Hono } from 'hono'
-import { signHs256Jwt } from '../jwt.js'
+import { JWKS_URI, sign } from './es256.js'
 import { auditOf, requireAuth, resetAuthVerifier } from '../hono.js'
 import {
   actorFor, auditEnvelope, clientOf, emitAs, isSession, mayWrite, personOf, principalOf,
@@ -108,18 +108,17 @@ describe('what an event records', () => {
 })
 
 describe('requireAuth sets it on the request', () => {
-  const SECRET = 'test-secret-32-chars-long-enough!'
   const app = () => {
-    process.env['JWT_SECRET'] = SECRET
-    delete process.env['AUTH_JWKS_URI']
+    delete process.env['JWT_SECRET']
+    process.env['AUTH_JWKS_URI'] = JWKS_URI
     resetAuthVerifier()
     const a = new Hono()
     a.use('*', requireAuth)
     a.get('/who', (c) => c.json({ auth: c.get('auth'), audit: auditOf(c, { org_id: 'o1' }), requestId: c.get('requestId') }))
     return a
   }
-  const call = (claims: Record<string, unknown>, headers: Record<string, string> = {}) =>
-    Promise.resolve(app().fetch(new Request('http://x/who', { headers: { Authorization: `Bearer ${signHs256Jwt(claims, SECRET, 60)}`, ...headers } })))
+  const call = async (claims: Record<string, unknown>, headers: Record<string, string> = {}) =>
+    Promise.resolve(app().fetch(new Request('http://x/who', { headers: { Authorization: `Bearer ${(await sign(claims, 60))}`, ...headers } })))
       .then((r) => r.json() as Promise<{ auth: { tokenType: string; principal: { kind: string } }; audit: { actor: string; correlationId: string; metadata: { audit: Record<string, string> } }; requestId: string }>)
 
   it('the older tokenType agrees with the principal', async () => {

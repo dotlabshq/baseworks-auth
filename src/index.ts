@@ -17,8 +17,8 @@ export type { CliAuthStart, CliAuthResult, PollOptions } from './cli-auth';
 // Token utilities
 export { hashToken, looksLikeJwt, stripBearer } from './token';
 
-// HS256 JWT sign + verify (Node.js)
-export { signHs256Jwt, verifyHs256Jwt } from './jwt';
+// Reading a JWT payload unverified. HS256 sign/verify were removed in 3.0.0 (ADR 0013 D7).
+export { parseJwtPayload } from './jwt';
 export type { JwtClaims } from './jwt';
 
 // Browser sessions are not here. Signing a person in, and keeping them signed

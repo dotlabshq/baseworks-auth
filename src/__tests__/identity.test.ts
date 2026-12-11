@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { exportPKCS8, exportSPKI, generateKeyPair } from 'jose'
 import { jwks, loadPublicKey, loadSigningKey, mint, verifier } from '../identity.js'
+import { JWKS_URI, hs256, sign } from './es256.js'
 
 const ISS = 'https://auth.example.test'
 const AUD = 'example-realm'
@@ -97,53 +98,33 @@ describe('identity tokens', () => {
   })
 })
 
-describe('HS256 migration mode', () => {
-  const secret = 'test-secret-32-chars-long-enough!'
-
-  it('accepts both an ES256 token and a legacy HS256 one', async () => {
-    const { signHs256Jwt } = await import('../jwt.js')
+describe('HS256 is gone (3.0.0, ADR 0013 D7)', () => {
+  it('a verifier refuses an HS256 token, whatever its secret and claims', async () => {
     const key = await loadSigningKey((await freshKey()).pkcs8)
-    const verify = verifier({ jwks: jwks(key), issuer: ISS, audience: AUD, legacyHs256Secret: secret })
-
-    const modern = await mint(key, { sub: 'usr_1', type: 'human' }, {
-      issuer: ISS, audience: AUD, expiresInSeconds: 60,
-    })
-    const legacy = signHs256Jwt({ sub: 'usr_2', type: 'human' }, secret, 60)
-
-    expect((await verify(modern))?.sub).toBe('usr_1')
-    expect((await verify(legacy))?.sub).toBe('usr_2')
+    const verify = verifier({ jwks: jwks(key), issuer: ISS, audience: AUD })
+    expect(await verify(hs256({ sub: 'usr_2', type: 'human', iss: ISS, aud: AUD }, 'test-secret-32-chars-long-enough!', 60))).toBeNull()
+    // The same claims, signed by the realm, are fine: it is the algorithm that is refused.
+    const es = await mint(key, { sub: 'usr_2', type: 'human' }, { issuer: ISS, audience: AUD, expires_in_seconds: 60 })
+    expect((await verify(es))?.sub).toBe('usr_2')
   })
 
-  it('rejects a token that never expires, or names nobody, however it is signed', async () => {
-    const { createHmac } = await import('crypto')
-    const key = await loadSigningKey((await freshKey()).pkcs8)
-    const verify = verifier({ jwks: jwks(key), issuer: ISS, audience: AUD, legacyHs256Secret: secret })
+  it('the 2.x option for a shared secret is an error, not silently ignored', () => {
+    expect(() => verifier({ jwks: { keys: [] }, legacy_hs256_secret: 's' } as never)).toThrow(/removed/)
+    expect(() => verifier({ jwks: { keys: [] }, legacyHs256Secret: 's' } as never)).toThrow(/removed/)
+  })
 
-    // A holder of the shared secret can sign anything; the verifier must still
-    // insist on the claims every real token carries.
-    const hs = (payload: Record<string, unknown>) => {
-      const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString('base64url')
-      const head = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64(payload)}`
-      return `${head}.${createHmac('sha256', secret).update(head).digest('base64url')}`
+  it('the package no longer exports an HS256 signer or verifier', async () => {
+    const jwt = await import('../jwt.js') as Record<string, unknown>
+    const root = await import('../index.js') as Record<string, unknown>
+    for (const m of [jwt, root]) {
+      expect(m['signHs256Jwt']).toBeUndefined()
+      expect(m['verifyHs256Jwt']).toBeUndefined()
     }
-    const now = Math.floor(Date.now() / 1000)
-    expect(await verify(hs({ sub: 'usr_x', type: 'human', iat: now }))).toBeNull()          // no exp
-    expect(await verify(hs({ type: 'human', iat: now, exp: now + 60 }))).toBeNull()          // no sub
-    expect(await verify(hs({ sub: 'usr_x', iat: now, exp: now + 60 }))).toBeNull()           // no type
-    expect((await verify(hs({ sub: 'usr_x', type: 'human', iat: now, exp: now + 60 })))?.sub).toBe('usr_x')
-  })
-
-  it('rejects a legacy token once the secret is withdrawn', async () => {
-    const { signHs256Jwt } = await import('../jwt.js')
-    const key = await loadSigningKey((await freshKey()).pkcs8)
-    const legacy = signHs256Jwt({ sub: 'usr_2', type: 'human' }, secret, 60)
-
-    expect(await verifier({ jwks: jwks(key), issuer: ISS, audience: AUD })(legacy)).toBeNull()
+    expect(typeof jwt['parseJwtPayload']).toBe('function')
   })
 })
 
 describe('hono middleware', () => {
-  const secret = 'test-secret-32-chars-long-enough!'
 
   async function run(env: Record<string, string | undefined>, token?: string) {
     const { requireAuth, resetAuthVerifier } = await import('../hono.js')
@@ -165,34 +146,41 @@ describe('hono middleware', () => {
     expect(res.status).toBe(500)
   })
 
-  it('rejects a missing header', async () => {
-    expect((await run({ JWT_SECRET: secret })).status).toBe(401)
+  it('answers 500 with only the 2.x JWT_SECRET set: it is not read any more', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const secret = 'test-secret-32-chars-long-enough!'
+    const res = await run({ AUTH_JWKS_URI: undefined, JWT_SECRET: secret }, hs256({ sub: 'usr_1', type: 'service' }, secret, 60))
+    expect(res.status).toBe(500)
+    expect(spy.mock.calls.flat().join(' ')).toMatch(/JWT_SECRET is no longer read/)
+    spy.mockRestore()
   })
 
-  it('accepts a legacy HS256 token and classifies the token type', async () => {
-    const { signHs256Jwt } = await import('../jwt.js')
+  it('rejects a missing header', async () => {
+    expect((await run({ AUTH_JWKS_URI: JWKS_URI, JWT_SECRET: undefined })).status).toBe(401)
+  })
+
+  it('accepts a realm token and classifies the token type', async () => {
     const res = await run(
-      { AUTH_JWKS_URI: undefined, JWT_SECRET: secret },
-      signHs256Jwt({ sub: 'usr_1', type: 'service' }, secret, 60),
+      { AUTH_JWKS_URI: JWKS_URI, JWT_SECRET: undefined },
+      (await sign({ sub: 'usr_1', type: 'service' }, 60)),
     )
     expect(res.status).toBe(200)
     expect(await res.json()).toMatchObject({ userId: 'usr_1', tokenType: 'service' })
   })
 
   it('treats an unknown token type as a plain user token', async () => {
-    const { signHs256Jwt } = await import('../jwt.js')
     const res = await run(
-      { AUTH_JWKS_URI: undefined, JWT_SECRET: secret },
-      signHs256Jwt({ sub: 'usr_1', type: 'something-new' }, secret, 60),
+      { AUTH_JWKS_URI: JWKS_URI, JWT_SECRET: undefined },
+      (await sign({ sub: 'usr_1', type: 'something-new' }, 60)),
     )
     expect(await res.json()).toMatchObject({ tokenType: 'user' })
   })
 
-  it('rejects a token signed with a different secret', async () => {
-    const { signHs256Jwt } = await import('../jwt.js')
+  it('rejects an HS256 token even with JWT_SECRET still set beside the JWKS', async () => {
+    const secret = 'test-secret-32-chars-long-enough!'
     const res = await run(
-      { AUTH_JWKS_URI: undefined, JWT_SECRET: secret },
-      signHs256Jwt({ sub: 'usr_1', type: 'human' }, 'a-completely-different-secret!!', 60),
+      { AUTH_JWKS_URI: JWKS_URI, JWT_SECRET: secret },
+      hs256({ sub: 'usr_1', type: 'human' }, secret, 60),
     )
     expect(res.status).toBe(401)
   })

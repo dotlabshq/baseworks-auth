@@ -56,22 +56,20 @@ declare module 'hono' {
  *   AUTH_JWKS_URI   e.g. https://auth.example.com/.well-known/jwks.json
  *   AUTH_ISSUER     expected `iss`; unset means "do not check"
  *   AUTH_AUDIENCE   expected `aud`; unset means "do not check"
- *   JWT_SECRET      legacy HS256 secret, accepted alongside ES256 while set
  *
- * With only JWT_SECRET set, behaviour is exactly what it was before JWKS
- * existed, so a service can be upgraded before the realm has keys.
+ * `JWT_SECRET` is not read since 3.0.0 (workspace ADR 0013 D7): a service with
+ * only that set answers 500 to every authenticated request, as one with
+ * nothing set always did.
  */
 function fromEnv(env: NodeJS.ProcessEnv): Verifier | { error: string } {
   const jwksUri = env['AUTH_JWKS_URI']
-  const legacy = env['JWT_SECRET']
-  if (!jwksUri && !legacy) {
-    return { error: 'neither AUTH_JWKS_URI nor JWT_SECRET is configured' }
+  if (!jwksUri) {
+    return { error: env['JWT_SECRET'] ? 'AUTH_JWKS_URI is not configured (JWT_SECRET is no longer read: @baseworks/auth 3.0)' : 'AUTH_JWKS_URI is not configured' }
   }
   return verifier({
-    ...(jwksUri ? { jwks_uri: jwksUri } : {}),
+    jwks_uri: jwksUri,
     ...(env['AUTH_ISSUER'] ? { issuer: env['AUTH_ISSUER'] } : {}),
     ...(env['AUTH_AUDIENCE'] ? { audience: env['AUTH_AUDIENCE'] } : {}),
-    ...(legacy ? { legacy_hs256_secret: legacy } : {}),
   })
 }
 
@@ -205,10 +203,8 @@ export function auditOf(c: Context, ctx: Pick<AuditContext, 'org_id'> = {}) {
  * Hono middleware — verifies the realm's identity token from
  * `Authorization: Bearer` and sets `c.var.auth`.
  *
- * ES256 verified against the realm's published JWKS, plus HS256 while a legacy
- * secret is configured. The shared secret is a migration door: any service
- * holding it can also MINT tokens, including one claiming to be another user,
- * so it should be removed once the realm issues ES256 everywhere.
+ * ES256 verified against the realm's published JWKS (`AUTH_JWKS_URI`), and
+ * nothing else: the shared HS256 secret was removed in 3.0.0 (ADR 0013 D7).
  */
 export async function requireAuth(c: Context, next: Next) {
   // Authenticated already by an earlier `requireAuth` on this request (routers

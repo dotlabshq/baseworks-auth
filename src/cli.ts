@@ -9,7 +9,7 @@
  *
  * The device flow is auth-service's `/v1/auth/start` + `/v1/auth/poll/:state`
  * (see `@baseworks/auth/cli-auth`). auth mints an identity JWT (`{ sub, type }`,
- * HS256) that org-service and iam-service verify with the shared realm secret —
+ * ES256) that org-service, iam-service and the rest verify through auth's JWKS —
  * so ONE login token works across the whole plane. Org context is not in the
  * token; the app resolves it via org-service (`use` / `ls`).
  *

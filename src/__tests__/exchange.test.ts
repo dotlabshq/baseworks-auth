@@ -10,10 +10,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { Hono } from 'hono'
 import { exportPKCS8, generateKeyPair } from 'jose'
 import { jwks, loadSigningKey, mint } from '../identity.js'
-import { signHs256Jwt } from '../jwt.js'
+import { JWKS_URI, hs256, sign } from './es256.js'
 import { requireAuth, resetAuthExchange, resetAuthVerifier } from '../hono.js'
 
-const SECRET = 'test-secret-32-chars-long-enough!'
 const KEY = (n: number | string = 1) => `bwt_never-leak-this-secret-${n}`
 const saved = { ...process.env }
 
@@ -23,8 +22,8 @@ let respond: (req: Req) => Response | Promise<Response>
 let realFetch: typeof fetch
 
 /** What auth-service would mint for a token. */
-const realm = (claims: Record<string, unknown>, seconds = 300) => signHs256Jwt({ type: 'assistant', ...claims } as never, SECRET, seconds)
-const ok = (token: string, expires_in = 300) => new Response(JSON.stringify({ token, token_type: 'bearer', expires_in }), { status: 200 })
+const realm = (claims: Record<string, unknown>, seconds = 300) => sign({ type: 'assistant', ...claims } as never, seconds)
+const ok = async (token: string | Promise<string>, expires_in = 300) => new Response(JSON.stringify({ token: await token, token_type: 'bearer', expires_in }), { status: 200 })
 const AGENT = (extra: Record<string, unknown> = {}) => ({ sub: 'agt-1', kind: 'agent', via: 'token', actor: 'agent:dev@ada', on_behalf_of: 'user:u1', credential_id: 'tok-1', access: ['read'], ...extra })
 
 function app() {
@@ -38,9 +37,9 @@ const who = async (res: Response) => (await res.json()) as { auth: { tokenType: 
 
 beforeEach(() => {
   process.env = { ...saved }
-  process.env['JWT_SECRET'] = SECRET
+  delete process.env['JWT_SECRET']
   process.env['AUTH_URL'] = 'http://auth.test/api'
-  delete process.env['AUTH_JWKS_URI']
+  process.env['AUTH_JWKS_URI'] = JWKS_URI
   delete process.env['AUTH_EXCHANGE_CACHE']
   resetAuthVerifier(); resetAuthExchange()
   calls = []
@@ -65,7 +64,7 @@ describe('exchanging', () => {
   })
 
   it('the request then runs on the realm token: principal, tokenType and realmToken', async () => {
-    const jwt = realm(AGENT())
+    const jwt = await realm(AGENT())
     respond = () => ok(jwt)
     const w = await who(await get(KEY()))
     expect(w.realmToken).toBe(jwt)
@@ -91,7 +90,7 @@ describe('exchanging', () => {
   })
 
   it('a bearer that is already a JWT is not exchanged, and is its own realmToken', async () => {
-    const jwt = realm({ sub: 'u1', type: 'human' })
+    const jwt = await realm({ sub: 'u1', type: 'human' })
     const w = await who(await get(jwt))
     expect(calls).toEqual([])
     expect(w.realmToken).toBe(jwt)
@@ -107,12 +106,12 @@ describe('exchanging', () => {
     expect((await get(KEY())).status).toBe(401)
     expect(calls).toEqual([])
     // …but a JWT still is
-    expect((await get(realm({ sub: 'u1', type: 'human' }))).status).toBe(200)
+    expect((await get(await realm({ sub: 'u1', type: 'human' }))).status).toBe(200)
   })
 
   it('the rest of requireAuth is unchanged: no header 401, nothing configured 500', async () => {
     expect((await app().fetch(new Request('http://x/who'))).status).toBe(401)
-    delete process.env['JWT_SECRET']; delete process.env['AUTH_JWKS_URI']
+    delete process.env['AUTH_JWKS_URI']
     resetAuthVerifier()
     vi.spyOn(console, 'error').mockImplementation(() => {})
     expect((await get(KEY())).status).toBe(500)
@@ -121,10 +120,10 @@ describe('exchanging', () => {
 
   it('what comes back must verify like any bearer: a token the verifier rejects is 401', async () => {
     const bad: Array<[string, string]> = [
-      ['another secret', signHs256Jwt({ sub: 'x', type: 'assistant', kind: 'agent' } as never, 'a-different-secret-that-is-long-enough!!', 60)],
-      ['expired', signHs256Jwt({ sub: 'x', type: 'assistant' } as never, SECRET, -60)],
+      ['another secret', hs256({ sub: 'x', type: 'assistant', kind: 'agent' } as never, 'a-different-secret-that-is-long-enough!!', 60)],
+      ['expired', (await sign({ sub: 'x', type: 'assistant' } as never, -60))],
       ['not a token', 'garbage'],
-      ['no type', signHs256Jwt({ sub: 'x', kind: 'agent' } as never, SECRET, 60)],
+      ['no type', (await sign({ sub: 'x', kind: 'agent' } as never, 60))],
     ]
     for (const [name, jwt] of bad) {
       resetAuthExchange()
@@ -330,7 +329,7 @@ describe('the secret', () => {
     const scenarios: Array<() => Response | Promise<Response>> = [
       () => ok(realm(AGENT())), () => new Response('{}', { status: 401 }), () => new Response('{}', { status: 500 }),
       () => new Response('nope', { status: 200 }), () => { throw new TypeError(`fetch failed, cause: ${KEY('s')}`) },
-      () => ok(signHs256Jwt({ sub: 'x', type: 'assistant' } as never, 'another-secret-that-is-long-enough!!!!!', 60)),
+      () => ok(hs256({ sub: 'x', type: 'assistant' } as never, 'another-secret-that-is-long-enough!!!!!', 60)),
     ]
     for (const [i, s] of scenarios.entries()) {
       resetAuthExchange()
@@ -359,8 +358,7 @@ describe('with an ES256 realm', () => {
   })
   afterAll(() => { server.close() })
 
-  it('exchanges to an ES256 token and verifies it against the JWKS, and an HS256 one is refused when the realm has no secret', async () => {
-    delete process.env['JWT_SECRET']
+  it('exchanges to an ES256 token and verifies it against the JWKS; one from another key is refused', async () => {
     process.env['AUTH_JWKS_URI'] = jwksUri
     process.env['AUTH_ISSUER'] = 'https://auth.example.test'
     process.env['AUTH_AUDIENCE'] = 'example-realm'
@@ -371,7 +369,7 @@ describe('with an ES256 realm', () => {
     expect(w.principal).toMatchObject({ kind: 'agent', actor: 'agent:dev@ada' })
     expect(w.realmToken).toBe(es)
     resetAuthExchange()
-    respond = () => ok(realm(AGENT()))   // signed with a secret this realm does not trust
+    respond = () => ok(realm(AGENT()))   // signed with a key this realm does not publish
     expect((await get(KEY())).status).toBe(401)
     const wrongAud = await mint(signing, { sub: 'x', type: 'assistant' }, { issuer: 'https://auth.example.test', audience: 'other', expiresInSeconds: 60 })
     resetAuthExchange()

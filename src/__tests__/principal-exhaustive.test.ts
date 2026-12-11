@@ -10,7 +10,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { Hono } from 'hono'
 import { exportPKCS8, generateKeyPair } from 'jose'
 import { jwks, loadSigningKey, mint } from '../identity.js'
-import { signHs256Jwt } from '../jwt.js'
+import { JWKS_URI, hs256, sign } from './es256.js'
 import { auditOf, requireAuth, resetAuthVerifier } from '../hono.js'
 import {
   actorFor, auditEnvelope, clientOf, emitAs, isSession, mayRead, mayWrite, personOf, principalOf,
@@ -634,10 +634,10 @@ afterAll(() => {
   resetAuthVerifier()
 })
 
-describe('requireAuth with HS256 (JWT_SECRET)', () => {
+describe('requireAuth with a realm token (JWKS, no iss/aud configured)', () => {
   const who = async (claims: Record<string, unknown>, headers: Record<string, string> = {}) => {
-    useEnv({ JWT_SECRET: SECRET })
-    const r = await get(signHs256Jwt(claims, SECRET, 60), headers)
+    useEnv({ AUTH_JWKS_URI: JWKS_URI })
+    const r = await get((await sign(claims, 60)), headers)
     expect(r.status).toBe(200)
     return (await r.json()) as Who
   }
@@ -683,10 +683,10 @@ describe('requireAuth with HS256 (JWT_SECRET)', () => {
   // The verifier requires exp, sub and type: a token with `kind` alone is
   // rejected. Whoever mints tokens (iam, auth-service) must keep writing `type`.
   it('a token with no sub, or with kind but no type, is rejected by the verifier (401)', async () => {
-    useEnv({ JWT_SECRET: SECRET })
-    expect((await get(signHs256Jwt({ type: 'human' }, SECRET, 60))).status).toBe(401)
-    expect((await get(signHs256Jwt({ sub: 'u1', kind: 'human' }, SECRET, 60))).status).toBe(401)
-    expect((await get(signHs256Jwt({ sub: 'k1', kind: 'machine', org_id: 'o1' }, SECRET, 60))).status).toBe(401)
+    useEnv({ AUTH_JWKS_URI: JWKS_URI })
+    expect((await get((await sign({ type: 'human' }, 60)))).status).toBe(401)
+    expect((await get((await sign({ sub: 'u1', kind: 'human' }, 60)))).status).toBe(401)
+    expect((await get((await sign({ sub: 'k1', kind: 'machine', org_id: 'o1' }, 60)))).status).toBe(401)
   })
 
   it('a request id is kept only when it matches', async () => {
@@ -717,10 +717,10 @@ describe('requireAuth with HS256 (JWT_SECRET)', () => {
   })
 
   it('401 without a header, with another scheme, with an empty bearer, with junk', async () => {
-    useEnv({ JWT_SECRET: SECRET })
+    useEnv({ AUTH_JWKS_URI: JWKS_URI })
     expect((await get(null)).status).toBe(401)
-    expect((await get(signHs256Jwt({ sub: 'u' }, SECRET), {}, 'Basic')).status).toBe(401)
-    expect((await get(signHs256Jwt({ sub: 'u' }, SECRET), {}, 'bearer')).status).toBe(401) // case sensitive
+    expect((await get((await sign({ sub: 'u' })), {}, 'Basic')).status).toBe(401)
+    expect((await get((await sign({ sub: 'u' })), {}, 'bearer')).status).toBe(401) // case sensitive
     expect((await get('')).status).toBe(401)
     expect((await get('not-a-jwt')).status).toBe(401)
     expect((await get('a.b.c')).status).toBe(401)
@@ -729,28 +729,28 @@ describe('requireAuth with HS256 (JWT_SECRET)', () => {
   })
 
   it('401 for an expired token', async () => {
-    useEnv({ JWT_SECRET: SECRET })
-    expect((await get(signHs256Jwt({ sub: 'u1', type: 'human' }, SECRET, -10))).status).toBe(401)
-    expect((await get(signHs256Jwt({ sub: 'u1', type: 'human' }, SECRET, 60))).status).toBe(200)
+    useEnv({ AUTH_JWKS_URI: JWKS_URI })
+    expect((await get((await sign({ sub: 'u1', type: 'human' }, -10)))).status).toBe(401)
+    expect((await get((await sign({ sub: 'u1', type: 'human' }, 60)))).status).toBe(200)
   })
 
   it('401 for a wrong signature', async () => {
-    useEnv({ JWT_SECRET: SECRET })
-    expect((await get(signHs256Jwt({ sub: 'u1', type: 'human' }, 'another-secret-that-is-long-enough!!', 60))).status).toBe(401)
-    const t = signHs256Jwt({ sub: 'u1', type: 'human' }, SECRET, 60)
+    useEnv({ AUTH_JWKS_URI: JWKS_URI })
+    expect((await get(hs256({ sub: 'u1', type: 'human' }, 'another-secret-that-is-long-enough!!', 60))).status).toBe(401)
+    const t = (await sign({ sub: 'u1', type: 'human' }, 60))
     expect((await get(t.slice(0, -2) + (t.endsWith('AA') ? 'BB' : 'AA'))).status).toBe(401)
   })
 
   it('401 for a tampered payload (kind swapped to service, signature kept)', async () => {
-    useEnv({ JWT_SECRET: SECRET })
-    const [h, p, s] = signHs256Jwt({ sub: 'u1', type: 'human' }, SECRET, 60).split('.') as [string, string, string]
+    useEnv({ AUTH_JWKS_URI: JWKS_URI })
+    const [h, p, s] = (await sign({ sub: 'u1', type: 'human' }, 60)).split('.') as [string, string, string]
     const claims = JSON.parse(Buffer.from(p, 'base64url').toString()) as Record<string, unknown>
     const forged = Buffer.from(JSON.stringify({ ...claims, kind: 'service' })).toString('base64url')
     expect((await get(`${h}.${forged}.${s}`)).status).toBe(401)
   })
 
   it('401 for alg none', async () => {
-    useEnv({ JWT_SECRET: SECRET })
+    useEnv({ AUTH_JWKS_URI: JWKS_URI })
     const h = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url')
     const p = Buffer.from(JSON.stringify({ sub: 'u1', kind: 'service', exp: Math.floor(Date.now() / 1000) + 60 })).toString('base64url')
     expect((await get(`${h}.${p}.`)).status).toBe(401)
@@ -758,7 +758,7 @@ describe('requireAuth with HS256 (JWT_SECRET)', () => {
   })
 
   it('does not set the principal on a rejected request (the handler is not reached)', async () => {
-    useEnv({ JWT_SECRET: SECRET })
+    useEnv({ AUTH_JWKS_URI: JWKS_URI })
     const r = await get('nope')
     expect(r.status).toBe(401)
     expect(await r.text()).not.toContain('principal')
@@ -768,10 +768,17 @@ describe('requireAuth with HS256 (JWT_SECRET)', () => {
 describe('requireAuth with nothing configured', () => {
   afterEach(() => vi.restoreAllMocks())
 
+  it('500 with only the 2.x JWT_SECRET set (no longer read), whatever the token', async () => {
+    const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    useEnv({ JWT_SECRET: SECRET })
+    expect((await get(hs256({ sub: 'u1', type: 'human' }, SECRET, 60))).status).toBe(500)
+    expect(spy.mock.calls.flat().join(' ')).toMatch(/JWT_SECRET is no longer read/)
+  })
+
   it('500 when no verifier is configured, whatever the token', async () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {})
     useEnv({})
-    const r = await get(signHs256Jwt({ sub: 'u1', type: 'human' }, SECRET, 60))
+    const r = await get((await sign({ sub: 'u1', type: 'human' }, 60)))
     expect(r.status).toBe(500)
     expect(await r.json()).toEqual({ error: 'auth is not configured' })
     expect(spy).toHaveBeenCalled()
@@ -786,10 +793,10 @@ describe('requireAuth with nothing configured', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
     useEnv({})
     expect((await get('x')).status).toBe(500)
-    process.env['JWT_SECRET'] = SECRET // not reset: the cached error remains
-    expect((await get(signHs256Jwt({ sub: 'u1', type: 'human' }, SECRET, 60))).status).toBe(500)
+    process.env['AUTH_JWKS_URI'] = JWKS_URI // not reset: the cached error remains
+    expect((await get((await sign({ sub: 'u1', type: 'human' }, 60)))).status).toBe(500)
     resetAuthVerifier()
-    expect((await get(signHs256Jwt({ sub: 'u1', type: 'human' }, SECRET, 60))).status).toBe(200)
+    expect((await get((await sign({ sub: 'u1', type: 'human' }, 60)))).status).toBe(200)
   })
 })
 
@@ -872,18 +879,16 @@ describe('requireAuth with ES256 (JWKS)', () => {
     expect((await get(null)).status).toBe(401)
   })
 
-  it('JWKS and legacy secret together: both are accepted', async () => {
+  it('JWT_SECRET set beside the JWKS changes nothing: an HS256 token is refused (3.0)', async () => {
     useEnv({ AUTH_JWKS_URI: jwksUri, AUTH_ISSUER: ISS, AUTH_AUDIENCE: AUD, JWT_SECRET: SECRET })
     expect((await get(await tok({ sub: 'u1', type: 'human' }))).status).toBe(200)
-    // A legacy HS256 token has no iss/aud: with an issuer configured it is
-    // still accepted while the secret is set (the documented migration door).
-    const legacy = await get(signHs256Jwt({ sub: 'u1', type: 'human' }, SECRET, 60))
-    expect(legacy.status).toBe(200)
+    expect((await get(hs256({ sub: 'u1', type: 'human' }, SECRET, 60))).status).toBe(401)
+    expect((await get(hs256({ sub: 'u1', type: 'human', iss: ISS, aud: AUD }, SECRET, 60))).status).toBe(401)
   })
 
   it('JWKS only: an HS256 token is not accepted', async () => {
     useEnv({ AUTH_JWKS_URI: jwksUri })
-    expect((await get(signHs256Jwt({ sub: 'u1', type: 'human' }, SECRET, 60))).status).toBe(401)
+    expect((await get(hs256({ sub: 'u1', type: 'human' }, SECRET, 60))).status).toBe(401)
   })
 })
 
