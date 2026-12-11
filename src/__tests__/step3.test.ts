@@ -8,7 +8,7 @@ import { generateKeyPairSync } from 'node:crypto'
 import { hs256, testRealm } from '../testing.js'
 import { verifier } from '../identity.js'
 import { FOLDBASE_AUDIENCE, foldbaseToken, serviceIdentity } from '../service-token.js'
-import { enforcesServiceActions, serviceCallerAliases, serviceCallers, serviceNotAllowed } from '../service-callers.js'
+import { PRODUCT_CALLER, enforcesServiceActions, serviceCallerAliases, serviceCallers, serviceNotAllowed } from '../service-callers.js'
 
 describe('testRealm', () => {
   it('signs synchronously; the token verifies through the served JWKS, with iss and aud when the realm has them', async () => {
@@ -112,6 +112,18 @@ describe('serviceCallers', () => {
     for (const caller of ['', 'stripeX', 'service', 'billing', 'dt-live-service', 'bad', 'also']) expect(c.matches(caller, c.named('thing.read')), caller).toBe(false)
     expect(c.matches('driptab', c.named('thing.write'))).toBe(false)
     expect(serviceCallerAliases(env)).toEqual(new Map([['stripe', ['stripe-prod']], ['driptab', ['dt-live']]]))
+  })
+
+  it('`product` is a role: it matches only the clients SERVICE_CALLERS maps to it, never `product` or `product-service`', () => {
+    const env: Record<string, string> = {}
+    const c = serviceCallers({ service: 'thing', actions: { 'thing.read': { services: ['stripe', PRODUCT_CALLER] } }, env, log: () => {} })
+    const names = c.named('thing.read')
+    for (const caller of ['product', 'product-service', 'driptab', 'tallyroll-api']) expect(c.matches(caller, names), caller).toBe(false)
+    env['SERVICE_CALLERS'] = 'product:driptab,product:tallyroll-api'
+    for (const caller of ['driptab', 'tallyroll-api']) expect(c.matches(caller, names), caller).toBe(true)
+    for (const caller of ['product', 'product-service', 'driptab-service', 'quillpath-api']) expect(c.matches(caller, names), caller).toBe(false)
+    // a mapping to product does not make the product stripe
+    expect(c.matches('driptab', ['stripe'])).toBe(false)
   })
 
   it('stage 1: a call not listed is allowed and logged as one JSON line; a listed one is not logged', () => {

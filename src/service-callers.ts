@@ -7,7 +7,7 @@
  * the services that may call it with their own token:
  *
  *   export const PAY_ACTIONS = {
- *     'payment.read':   { min_role: 'viewer', access: 'read', services: ['stripe', 'driptab'] },
+ *     'payment.read':   { min_role: 'viewer', access: 'read', services: ['stripe', 'product'] },
  *     'payment.charge': { min_role: 'member', access: 'write', services: ['stripe'] },
  *   }
  *   const callers = serviceCallers({ service: 'pay', actions: PAY_ACTIONS })
@@ -22,6 +22,14 @@
  * same rule as billing's `BILLING_PROVIDER_SERVICES`). The variable has one
  * name in every service: it says what the realm's clients are called, which
  * is the same fact for every receiver.
+ *
+ * **`product`** is not a service but a role: "the realm's product backend"
+ * (driptab's api, tallyroll's, …). A baseworks manifest never names a product;
+ * it names `product`, and the realm says which clients that is:
+ * `SERVICE_CALLERS=product:driptab` (several products: repeat the entry). It
+ * matches **only** through that mapping: not a client literally called
+ * `product`, not `product-service`. A realm with no mapping gets the stage 1
+ * log line for its product's calls, and a refusal under enforcement.
  *
  * **Stage 1** (minor releases): a call the manifest would refuse is allowed and
  * logged as one JSON line, `event: service_call_not_listed`, so the real list of
@@ -66,6 +74,9 @@ export interface ServiceCallers {
   check(call: ServiceCallCheck): ServiceCallDecision
 }
 
+/** The role name for the realm's product backends. Matches only the client ids `SERVICE_CALLERS` maps to it. */
+export const PRODUCT_CALLER = 'product'
+
 /** The body of the refusal, the same in every service: `403`, and org-service's reason name. */
 export function serviceNotAllowed(action: string): { error: 'forbidden'; reason: 'service_not_allowed'; permission: string; message: string } {
   return { error: 'forbidden', reason: 'service_not_allowed', permission: action, message: `This service may not call ${action} as itself` }
@@ -105,7 +116,9 @@ export function serviceCallers(opts: {
   const matches = (caller: string, names: readonly string[]): boolean => {
     if (!caller) return false
     const aliases = serviceCallerAliases(env)
-    return names.some((n) => caller === n || caller === `${n}-service` || (aliases.get(n) ?? []).includes(caller))
+    return names.some((n) => (aliases.get(n) ?? []).includes(caller)
+      // a role is only what the realm maps to it; a service name is also itself and itself with -service
+      || (n !== PRODUCT_CALLER && (caller === n || caller === `${n}-service`)))
   }
 
   return {
