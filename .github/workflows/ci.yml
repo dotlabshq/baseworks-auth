@@ -1,0 +1,59 @@
+# Typecheck, test, build and pack @baseworks/auth.
+#
+# This repo is a member of the private baseworks-ts monorepo, where @baseworks/*
+# siblings are `workspace:*` dependencies and the lockfile is the root's. Here
+# neither exists, so .github/scripts/standalone-deps.mjs rewrites the workspace
+# specs to their published npm versions (one version per @baseworks package,
+# as in the workspace). There is no lockfile: every run resolves the newest
+# matching releases, so CI also answers "does the latest published set still work".
+#
+# The tests need no foldbase: nothing here boots the foldbase binary.
+name: ci
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: '17 5 * * 1' # Mondays: a new release of a dependency that breaks this shows up without a push
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+      # npm 10 (Node 22's) crashes on the overrides standalone-deps.mjs writes
+      # ("Cannot read properties of null (reading 'edgesOut')"); npm 11 does not.
+      - run: npm install -g npm@11.21.3 --no-audit --no-fund
+
+      - name: install (published @baseworks deps)
+        run: |
+          node .github/scripts/standalone-deps.mjs package.json
+          npm install --no-audit --no-fund
+      - name: installed @baseworks versions
+        run: npm ls --all 2>/dev/null | grep -o '@baseworks/[a-z-]*@[0-9][^ ]*' | sort | uniq -c || true
+
+      - name: typecheck
+        run: npm run typecheck
+      - name: test
+        run: npm test
+      - name: build
+        run: npm run build
+      # What `npm publish` would put in the tarball: no tests, fixtures, .env* or
+      # key files, and every `exports` target present.
+      - name: pack (dry run)
+        run: node .github/scripts/check-tarball.mjs
