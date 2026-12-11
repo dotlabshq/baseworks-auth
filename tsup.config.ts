@@ -14,6 +14,8 @@ export default defineConfig({
     hono: 'src/hono.ts',
     principal: 'src/principal.ts',
     'service-token': 'src/service-token.ts',
+    'service-callers': 'src/service-callers.ts',
+    testing: 'src/testing.ts',
   },
   format: ['esm'],
   dts: true,

@@ -233,3 +233,86 @@ export function serviceToken(opts: ServiceTokenOptions): ServiceTokenSource {
 export function foldbaseTokenSource(opts: Omit<ServiceTokenOptions, 'audience'>): ServiceTokenSource {
   return serviceTokens(opts).for(FOLDBASE_AUDIENCE)
 }
+
+export interface ServiceIdentityOptions {
+  /** The service's client id at auth (`<SERVICE>_SERVICE_CLIENT_ID`, defaulting to its app name). */
+  client_id: string
+  /** Method A: the service's client secret (`<SERVICE>_SERVICE_CLIENT_SECRET`). Unused when `SERVICE_PRIVATE_KEY` is set. */
+  client_secret?: string | undefined
+  /** auth-service's API. Default `env.AUTH_URL`. */
+  auth_url?: string | undefined
+  env?: NodeJS.ProcessEnv
+  expires_in?: number
+  fetch?: typeof fetch
+  now?: () => number
+}
+
+/**
+ * A service's one credential at auth (ADR 0013 D5), or `null` when it has none
+ * configured: no `AUTH_URL`, or neither `SERVICE_PRIVATE_KEY` nor a client
+ * secret. `null` is how a service without an identity behaved before (its
+ * calls as itself are skipped and logged), so a realm that never configured one
+ * keeps booting. A key without `AUTH_ISSUER` is a configuration error and
+ * throws.
+ *
+ *   const tokens = serviceIdentity({ client_id: env.PAY_SERVICE_CLIENT_ID ?? 'pay', client_secret: env.PAY_SERVICE_CLIENT_SECRET })
+ *   await tokens?.()              // realm token, for org-service and the other realm services
+ *   tokens?.for('foldbase')       // token source for @baseworks/foldbase
+ */
+export function serviceIdentity(opts: ServiceIdentityOptions): ServiceTokens | null {
+  const env = opts.env ?? process.env
+  const authUrl = (opts.auth_url ?? env['AUTH_URL'] ?? '').replace(/\/+$/, '')
+  const key = env['SERVICE_PRIVATE_KEY'] || undefined
+  const secret = opts.client_secret || undefined
+  if (!authUrl || (!key && !secret)) return null
+  return serviceTokens({
+    auth_url: authUrl,
+    client_id: opts.client_id,
+    ...(secret ? { client_secret: secret } : {}),
+    env,
+    ...(opts.expires_in ? { expires_in: opts.expires_in } : {}),
+    ...(opts.fetch ? { fetch: opts.fetch } : {}),
+    ...(opts.now ? { now: opts.now } : {}),
+  })
+}
+
+/** Where a service's foldbase token comes from: a fixed `FOLDBASE_TOKEN` (deprecated), auth-service, or nowhere. */
+export type FoldbaseTokenMode = 'static' | 'auth' | 'none'
+
+export interface FoldbaseToken {
+  /** What `new FoldBase({ token })` takes: the fixed string, the token source, or nothing. */
+  token?: string | ServiceTokenSource
+  mode: FoldbaseTokenMode
+}
+
+/**
+ * The foldbase token rule of ADR 0013 stage 1, the same in every service:
+ *
+ * - `static_token` set (the service's `FOLDBASE_TOKEN`): used as before, and
+ *   one deprecation line is logged. It goes with the stage 2 majors.
+ * - otherwise, the service has an identity: the token source for audience
+ *   `foldbase` (auth must list the client in `AUTH_SERVICE_AUDIENCES=foldbase=…`).
+ *   Asked per request and renewed before it ends; nothing is asked at boot.
+ * - otherwise nothing, as before (a foldbase with `FOLDBASE_AUTH=none`, local
+ *   development), with one line saying so.
+ *
+ * `service` names the service in the log lines.
+ */
+export function foldbaseToken(opts: {
+  service: string
+  static_token?: string | undefined
+  tokens: ServiceTokens | null
+  log?: (line: string) => void
+}): FoldbaseToken {
+  const log = opts.log ?? ((l: string) => console.warn(l))
+  if (opts.static_token) {
+    log(`${opts.service}: FOLDBASE_TOKEN is deprecated (ADR 0013) and goes in the next major; unset it to get the foldbase token from auth-service (audience ${FOLDBASE_AUDIENCE}, listed in AUTH_SERVICE_AUDIENCES)`)
+    return { token: opts.static_token, mode: 'static' }
+  }
+  if (opts.tokens) {
+    log(`${opts.service}: foldbase token from auth-service (audience ${FOLDBASE_AUDIENCE}, ${opts.tokens.method})`)
+    return { token: opts.tokens.for(FOLDBASE_AUDIENCE), mode: 'auth' }
+  }
+  log(`${opts.service}: no foldbase token (no FOLDBASE_TOKEN and no service credential); only a foldbase without auth will answer`)
+  return { mode: 'none' }
+}

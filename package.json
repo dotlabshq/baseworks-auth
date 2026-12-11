@@ -14,7 +14,9 @@
     "./identity": "./dist/identity.js",
     "./hono": "./dist/hono.js",
     "./principal": "./dist/principal.js",
-    "./service-token": "./dist/service-token.js"
+    "./service-token": "./dist/service-token.js",
+    "./service-callers": "./dist/service-callers.js",
+    "./testing": "./dist/testing.js"
   },
   "files": [
     "dist",
