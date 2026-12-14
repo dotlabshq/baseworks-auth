@@ -2,6 +2,27 @@
 
 Releases before 3.0.0 are described in the README and the git history.
 
+## 3.1.0
+
+Workspace ADR 0014 and Flect RFC-0023: inside a realm a service is reached by its name. Nothing changes for a
+service that sets `AUTH_URL`, `AUTH_JWKS_URI` and `AUTH_ISSUER` as before.
+
+### Added
+
+- `@baseworks/auth/gateway`: `serviceBases(name, env)` answers a service's API (`/api`) and
+  internal (`/_`) base from `<NAME>_SERVICE_URL` (the service's own address, with or without
+  `/api`), else from `BASEWORKS_GATEWAY`; `authApiUrl`, `authJwksUri`, `authIssuer`.
+- Defaults, each only when its own setting is unset: `AUTH_URL` is `<AUTH_SERVICE_URL>/api`;
+  `AUTH_JWKS_URI` is `<auth's API>/.well-known/jwks.json`; `AUTH_ISSUER` is `APP_PUBLIC_URL`.
+  A setting that is present but empty means "none", as before.
+
+### Changed
+
+- `honoAuth` warns once at boot when neither `AUTH_ISSUER` nor `APP_PUBLIC_URL` is set: the
+  issuer of tokens is then not checked.
+- A 404, 502, 503 or 504 with no error body from `/service-token` reads "auth-service is not
+  reachable yet" in place of the bare status text.
+
 ## 3.0.0
 
 Workspace ADR 0013, steps 1 and 2. Goes with auth-service 2.10 or later (method B
