@@ -15,6 +15,7 @@ export default defineConfig({
     principal: 'src/principal.ts',
     'service-token': 'src/service-token.ts',
     'service-callers': 'src/service-callers.ts',
+    gateway: 'src/gateway.ts',
     testing: 'src/testing.ts',
   },
   format: ['esm'],

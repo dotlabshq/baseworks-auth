@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { authApiUrl, authIssuer, authJwksUri } from './gateway.js'
 import type { Context, Next } from 'hono'
 import { verifier, type IdentityClaims, type Verifier } from './identity.js'
 import {
@@ -53,8 +54,9 @@ declare module 'hono' {
  *
  * Read from the environment so a service picks this up with no code of its own:
  *
- *   AUTH_JWKS_URI   e.g. https://auth.example.com/.well-known/jwks.json
- *   AUTH_ISSUER     expected `iss`; unset means "do not check"
+ *   AUTH_JWKS_URI   e.g. https://auth.example.com/.well-known/jwks.json; unset, it is worked out
+ *                   from `AUTH_URL`, else from `BASEWORKS_GATEWAY` (`./gateway`)
+ *   AUTH_ISSUER     expected `iss`; default `APP_PUBLIC_URL`; neither, or set but empty: not checked
  *   AUTH_AUDIENCE   expected `aud`; unset means "do not check"
  *
  * `JWT_SECRET` is not read since 3.0.0 (workspace ADR 0013 D7): a service with
@@ -62,13 +64,14 @@ declare module 'hono' {
  * nothing set always did.
  */
 function fromEnv(env: NodeJS.ProcessEnv): Verifier | { error: string } {
-  const jwksUri = env['AUTH_JWKS_URI']
+  const jwksUri = authJwksUri(env)
   if (!jwksUri) {
     return { error: env['JWT_SECRET'] ? 'AUTH_JWKS_URI is not configured (JWT_SECRET is no longer read: @baseworks/auth 3.0)' : 'AUTH_JWKS_URI is not configured' }
   }
+  const issuer = authIssuer(env)
   return verifier({
     jwks_uri: jwksUri,
-    ...(env['AUTH_ISSUER'] ? { issuer: env['AUTH_ISSUER'] } : {}),
+    ...(issuer ? { issuer } : {}),
     ...(env['AUTH_AUDIENCE'] ? { audience: env['AUTH_AUDIENCE'] } : {}),
   })
 }
@@ -136,7 +139,7 @@ const sha256 = (s: string) => createHash('sha256').update(s).digest('hex')
  * in an error: it is in the request body and nowhere else.
  */
 async function callExchange(apiToken: string): Promise<{ result: Exchanged; ttlMs: number }> {
-  const base = (process.env['AUTH_URL'] ?? '').replace(/\/+$/, '')
+  const base = authApiUrl(process.env)
   if (!base) return { result: { status: 'unconfigured' }, ttlMs: 0 }
   try {
     const res = await fetch(`${base}/exchange-key`, {

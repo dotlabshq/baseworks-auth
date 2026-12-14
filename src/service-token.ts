@@ -42,6 +42,7 @@
  * (`AUTH_SERVICE_AUDIENCES`, e.g. `foldbase=billing,ledger`). The realm
  * services refuse such a token; foldbase takes only that one.
  */
+import { authApiUrl, authIssuer } from './gateway.js'
 import { SignJWT } from 'jose'
 import { loadSigningKey, type SigningKey } from './identity.js'
 
@@ -129,7 +130,7 @@ export function serviceTokens(opts: ServiceTokenOptions): ServiceTokens {
   if (!privateKey && !clientSecret) {
     throw new Error(`serviceToken for ${clientId} needs a credential: SERVICE_PRIVATE_KEY (a key pair, method B) or client_secret (method A)`)
   }
-  const assertionAudience = (opts.assertion_audience || env['AUTH_ISSUER'] || '').replace(/\/+$/, '')
+  const assertionAudience = (opts.assertion_audience || authIssuer(env) || '').replace(/\/+$/, '')
   if (privateKey && !assertionAudience) {
     throw new Error(`serviceToken for ${clientId}: a signed assertion names auth's issuer; set AUTH_ISSUER (or pass assertion_audience)`)
   }
@@ -239,7 +240,7 @@ export interface ServiceIdentityOptions {
   client_id: string
   /** Method A: the service's client secret (`<SERVICE>_SERVICE_CLIENT_SECRET`). Unused when `SERVICE_PRIVATE_KEY` is set. */
   client_secret?: string | undefined
-  /** auth-service's API. Default `env.AUTH_URL`. */
+  /** auth-service's API. Default `env.AUTH_URL`, else `<BASEWORKS_GATEWAY>/v1/auth` (`./gateway`). */
   auth_url?: string | undefined
   env?: NodeJS.ProcessEnv
   expires_in?: number
@@ -261,7 +262,7 @@ export interface ServiceIdentityOptions {
  */
 export function serviceIdentity(opts: ServiceIdentityOptions): ServiceTokens | null {
   const env = opts.env ?? process.env
-  const authUrl = (opts.auth_url ?? env['AUTH_URL'] ?? '').replace(/\/+$/, '')
+  const authUrl = (opts.auth_url ?? authApiUrl(env) ?? '').replace(/\/+$/, '')
   const key = env['SERVICE_PRIVATE_KEY'] || undefined
   const secret = opts.client_secret || undefined
   if (!authUrl || (!key && !secret)) return null

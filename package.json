@@ -20,6 +20,7 @@
     "./principal": "./dist/principal.js",
     "./service-token": "./dist/service-token.js",
     "./service-callers": "./dist/service-callers.js",
+    "./gateway": "./dist/gateway.js",
     "./testing": "./dist/testing.js"
   },
   "files": [

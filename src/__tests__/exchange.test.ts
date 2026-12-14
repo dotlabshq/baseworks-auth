@@ -111,7 +111,8 @@ describe('exchanging', () => {
 
   it('the rest of requireAuth is unchanged: no header 401, nothing configured 500', async () => {
     expect((await app().fetch(new Request('http://x/who'))).status).toBe(401)
-    delete process.env['AUTH_JWKS_URI']
+    // Set but empty: the key set is not worked out from AUTH_URL (./gateway).
+    process.env['AUTH_JWKS_URI'] = ''
     resetAuthVerifier()
     vi.spyOn(console, 'error').mockImplementation(() => {})
     expect((await get(KEY())).status).toBe(500)
