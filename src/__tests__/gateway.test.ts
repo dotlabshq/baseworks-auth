@@ -58,6 +58,12 @@ describe('auth addresses', () => {
     expect(authJwksUri(env)).toBe('http://other/jwks.json')
   })
 
+  it("takes auth's own address before the gateway", () => {
+    const env = { BASEWORKS_GATEWAY: 'http://gateway', AUTH_SERVICE_URL: 'http://10.0.0.5:3000/' }
+    expect(authApiUrl(env)).toBe('http://10.0.0.5:3000/api')
+    expect(authJwksUri(env)).toBe('http://10.0.0.5:3000/api/.well-known/jwks.json')
+  })
+
   it('is off when AUTH_URL is set but empty', () => {
     expect(authApiUrl({ BASEWORKS_GATEWAY: 'http://gateway', AUTH_URL: '' })).toBeUndefined()
   })

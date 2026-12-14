@@ -21,7 +21,8 @@
  *
  * auth is the same with its older names:
  *
- *   AUTH_URL               auth-service's API (`http://auth:3000/api`); default `<gateway>/v1/auth`
+ *   AUTH_URL               auth-service's API (`http://auth:3000/api`); default `<AUTH_SERVICE_URL>/api`,
+ *                          else `<gateway>/v1/auth`
  *   AUTH_JWKS_URI          default `<auth's API>/.well-known/jwks.json`
  *   AUTH_ISSUER            the `iss` of the realm's tokens; default `APP_PUBLIC_URL`, which is
  *                          what auth-service signs with when it is given no issuer either
@@ -64,10 +65,13 @@ export function serviceBases(name: string, env: Env = process.env): ServiceBases
   return gw ? { api: `${gw}/v1/${name}`, internal: `${gw}/_/${name}`, via: 'gateway' } : null
 }
 
-/** auth-service's API: `AUTH_URL`, else `<gateway>/v1/auth`. Undefined with neither, or with `AUTH_URL` set but empty. */
+/** auth-service's API: `AUTH_URL`, else `<AUTH_SERVICE_URL>/api`, else `<gateway>/v1/auth`. Undefined with neither, or with `AUTH_URL` set but empty. */
 export function authApiUrl(env: Env = process.env): string | undefined {
   const direct = env['AUTH_URL']
   if (direct !== undefined) return trim(direct) || undefined
+  // What Flect's `calls = ["auth"]` gives: auth's own address, the API under `/api`.
+  const own = trim(env['AUTH_SERVICE_URL'] ?? '').replace(/\/api$/, '')
+  if (own) return `${own}/api`
   const gw = gatewayUrl(env)
   return gw ? `${gw}/v1/auth` : undefined
 }
