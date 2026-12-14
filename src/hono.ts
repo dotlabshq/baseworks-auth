@@ -69,6 +69,8 @@ function fromEnv(env: NodeJS.ProcessEnv): Verifier | { error: string } {
     return { error: env['JWT_SECRET'] ? 'AUTH_JWKS_URI is not configured (JWT_SECRET is no longer read: @baseworks/auth 3.0)' : 'AUTH_JWKS_URI is not configured' }
   }
   const issuer = authIssuer(env)
+  // Said once (the verifier is built once): a token of any issuer that this key set signed is taken.
+  if (!issuer) console.warn('[auth] the issuer of tokens is not checked: set AUTH_ISSUER or APP_PUBLIC_URL')
   return verifier({
     jwks_uri: jwksUri,
     ...(issuer ? { issuer } : {}),

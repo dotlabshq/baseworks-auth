@@ -178,7 +178,9 @@ export function serviceTokens(opts: ServiceTokenOptions): ServiceTokens {
     if (!res.ok) {
       // The body is auth-service's error code; it never echoes the credential.
       const body = (await res.json().catch(() => ({}))) as { error?: string }
-      throw new ServiceTokenError(res.status, `service token for ${clientId}${audience ? ` (${audience})` : ''}: ${body.error ?? res.statusText}`)
+      // No answer of auth's own, from a gateway in front of it: auth is not up, or not routed, yet.
+      const notYet = !body.error && [404, 502, 503, 504].includes(res.status)
+      throw new ServiceTokenError(res.status, `service token for ${clientId}${audience ? ` (${audience})` : ''}: ${notYet ? `auth-service is not reachable yet (${res.status} ${res.statusText})` : body.error ?? res.statusText}`)
     }
     const { token, expires_in, audience: given } = (await res.json()) as { token: string; expires_in: number; audience?: string }
     // An auth-service older than 2.9.0 ignores `audience` and answers with a
